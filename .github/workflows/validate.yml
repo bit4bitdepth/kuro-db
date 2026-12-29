@@ -3,7 +3,7 @@ name: Validate Lyrics
 on:
   pull_request:
     paths:
-      - "lyrics/**/*.ttml"
+      - "lyrics/*.ttml.gz"
       - ".github/workflows/validate.yml"
 
 jobs:
