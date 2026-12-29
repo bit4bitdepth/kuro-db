@@ -73,5 +73,9 @@ Include accurate identifiers so frontends can match tracks reliably and files ca
 * Fixing typos, timing drift, artwork mismatches, or missing metadata on existing files is always welcome—note what you changed in the PR description.
 * Don't submit duplicate files for the exact same version of a track unless it's a clear timing, artwork, or metadata upgrade.
 
+### What do I submit?
+* You submit everything, if you bring a lyrics file, you must also bring a file for the information and artwork
+* You can get this data from any source you are authorized to access, such as MusicBrainz or streaming services with public APIs.
+
 ## License
 The **repository structure, scripts, and tooling** are licensed under the MIT License. **Lyrics content** is not owned or licensed by this repository—rights remain with their respective copyright holders.
