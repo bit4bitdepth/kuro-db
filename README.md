@@ -1,12 +1,12 @@
 # Kuro
 ## Just another lyrics database.
 > [!NOTE]
-> Lyrics in this database are NOT licensed by me and are submitted by other GitHub users just like me and you. If you are a writer or publisher, and you see your song in here, please go to [TAKEDOWN.md](TAKEDOWN.md)
+> Lyrics in this database are NOT licensed by me and are submitted by other GitHub users just like me and you. If you are a writer or publisher, and you see your song in here, please go to [TAKEDOWN.md](TAKEDOWN.md).
 > Lyrics in this database must have rich metadata that will be provided to frontends when the API is fetched, this metadata is also used to track lyric files in the database in case they have to be taken down.
 # Submission Guidelines
 ### Format Requirements
 * **File type:** Valid `.ttml` (UTF-8 encoded XML).
-* **Timing:** Word- or syllable-level timing (`itunes:timing="Word"`) preferred. AMLL-compatible formatting is welcome.
+* **Timing:** Word- or syllable-level timing (`itunes:timing="Word"`) preferred. AMLL-compatible formatting is highly suggested.
 * **No placeholders:** Leave unknown optional fields blank or omit them instead of adding fake/placeholder values.
 
 ### Required Metadata
