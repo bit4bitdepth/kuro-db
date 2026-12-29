@@ -1,0 +1,54 @@
+name: Validate Lyrics
+
+on:
+  pull_request:
+    paths:
+      - "lyrics/**/*.ttml"
+      - ".github/workflows/validate.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Validate TTML XML and filenames
+        run: |
+          python3 - <<'EOF'
+          import pathlib, re, xml.etree.ElementTree as ET
+
+          lyrics_dir = pathlib.Path("lyrics")
+          if not lyrics_dir.exists():
+              raise SystemExit(0)
+
+          errors = []
+          seen = {}
+          isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml$")
+
+          for path in sorted(lyrics_dir.rglob("*.ttml")):
+              if not isrc_re.match(path.name):
+                  errors.append(f"{path}: filename should be a valid ISRC (e.g. QZHNC1933865.ttml)")
+              if path.name in seen:
+                  errors.append(f"{path}: duplicate ISRC, already used by {seen[path.name]}")
+              seen[path.name] = path
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError as exc:
+                  errors.append(f"{path}: XML parse error: {exc}")
+                  continue
+              local = root.tag.rsplit("}", 1)[-1]
+              if local != "tt":
+                  errors.append(f"{path}: root element is not <tt>")
+              elif not any(child.tag.rsplit("}", 1)[-1] == "body" for child in root):
+                  errors.append(f"{path}: missing <body> element")
+
+          if errors:
+              print("\n".join(errors))
+              raise SystemExit(1)
+          print("All TTML files passed validation.")
+          EOF
