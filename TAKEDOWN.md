@@ -22,7 +22,7 @@ To help us locate the exact file(s) and process your request as quickly as possi
 
 * **Track Title & Artist(s)**
 * **ISRC** (if known — this allows us to locate and remove the file immediately)
-* **Direct URL(s)** or file path(s) in this repository (e.g., `lyrics/QZHNC1933865.ttml`)
+* **Direct URL(s)** or file path(s) in this repository (e.g., `lyrics/<isrc>.ttml.gz`)
 * **Proof of ownership or authorization** stating that you are the copyright holder or authorized to act on their behalf
 * **Contact information** so we can confirm once the removal is complete
 
