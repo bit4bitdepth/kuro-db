@@ -3,7 +3,7 @@ name: Validate Lyrics
 on:
   pull_request:
     paths:
-      - "lyrics/*.ttml.gz"
+      - "lyrics/**/*.ttml.gz"
       - ".github/workflows/validate.yml"
 
 jobs:
@@ -17,30 +17,44 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Validate TTML XML and filenames
+      - name: Validate TTML gzip files and ISRC names
         run: |
           python3 - <<'EOF'
-          import pathlib, re, xml.etree.ElementTree as ET
+          import gzip, pathlib, re, xml.etree.ElementTree as ET, zlib
 
           lyrics_dir = pathlib.Path("lyrics")
           if not lyrics_dir.exists():
               raise SystemExit(0)
 
+          MAX_BYTES = 5 * 1024 * 1024
           errors = []
           seen = {}
-          isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml$")
+          isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml\.gz$")
 
-          for path in sorted(lyrics_dir.rglob("*.ttml")):
+          for path in sorted(lyrics_dir.rglob("*.ttml.gz")):
               if not isrc_re.match(path.name):
-                  errors.append(f"{path}: filename should be a valid ISRC (e.g. QZHNC1933865.ttml)")
+                  errors.append(f"{path}: filename should be an ISRC plus .ttml.gz (e.g. QZHNC1933865.ttml.gz)")
               if path.name in seen:
                   errors.append(f"{path}: duplicate ISRC, already used by {seen[path.name]}")
               seen[path.name] = path
+
               try:
-                  root = ET.parse(path).getroot()
+                  with gzip.open(path, "rb") as fh:
+                      data = fh.read(MAX_BYTES + 1)
+              except (OSError, EOFError, zlib.error) as exc:
+                  errors.append(f"{path}: gzip error: {exc}")
+                  continue
+
+              if len(data) > MAX_BYTES:
+                  errors.append(f"{path}: uncompressed size is larger than {MAX_BYTES} bytes")
+                  continue
+
+              try:
+                  root = ET.fromstring(data)
               except ET.ParseError as exc:
                   errors.append(f"{path}: XML parse error: {exc}")
                   continue
+
               local = root.tag.rsplit("}", 1)[-1]
               if local != "tt":
                   errors.append(f"{path}: root element is not <tt>")
@@ -50,5 +64,5 @@ jobs:
           if errors:
               print("\n".join(errors))
               raise SystemExit(1)
-          print("All TTML files passed validation.")
+          print("All TTML gzip files passed validation.")
           EOF
