@@ -3,14 +3,22 @@ name: Validate Lyrics
 on:
   pull_request:
     paths:
-      - "lyrics/**/*.ttml.gz"
+      - "lyrics/**"
       - ".github/workflows/validate.yml"
 
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch --depth=1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -24,6 +32,7 @@ jobs:
 
           lyrics_dir = pathlib.Path("lyrics")
           if not lyrics_dir.exists():
+              print("No lyrics directory, nothing to validate.")
               raise SystemExit(0)
 
           MAX_BYTES = 5 * 1024 * 1024
@@ -31,7 +40,13 @@ jobs:
           seen = {}
           isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml\.gz$")
 
-          for path in sorted(lyrics_dir.rglob("*.ttml.gz")):
+          for path in sorted(p for p in lyrics_dir.rglob("*") if p.is_file()):
+              if path.name.startswith("."):
+                  continue
+              if not path.name.endswith(".ttml.gz"):
+                  errors.append(f"{path}: only <ISRC>.ttml.gz files are allowed under lyrics/")
+                  continue
+
               if not isrc_re.match(path.name):
                   errors.append(f"{path}: filename should be an ISRC plus .ttml.gz (e.g. QZHNC1933865.ttml.gz)")
               if path.name in seen:
