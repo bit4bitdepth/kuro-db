@@ -31,5 +31,5 @@ To help us locate the exact file(s) and process your request as quickly as possi
 ## What Happens Next
 
 * Valid requests are reviewed and processed as quickly as possible (typically within **24–72 hours**).
-* The infringing `.ttml` file(s) will be removed from the main branch and the database index.
+* The infringing `.ttml.gz` file(s) will be removed from the main branch and the database index.
 * Because this is a public Git repository, if you also require the file to be purged from Git commit history or cached CDN layers, please note that in your request.
