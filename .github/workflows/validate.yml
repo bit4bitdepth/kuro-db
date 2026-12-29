@@ -5,12 +5,14 @@ on:
     paths:
       - "lyrics/**"
       - "artwork/**"
+      - "info/**"
       - ".github/workflows/validate.yml"
   push:
     branches: ["main"]
     paths:
       - "lyrics/**"
       - "artwork/**"
+      - "info/**"
       - ".github/workflows/validate.yml"
 
 jobs:
@@ -29,22 +31,39 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Validate lyrics and artwork files
+      - name: Validate lyrics, artwork and info files
         run: |
           python3 - <<'EOF'
           import gzip, pathlib, re, xml.etree.ElementTree as ET, zlib
 
           MAX_BYTES = 5 * 1024 * 1024
           MAX_ARTWORK_BYTES = 5 * 1024 * 1024
+          SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
+          BOOL_FLAGS = ("has_lyrics", "has_artwork", "instrumental", "explicit")
           errors = []
 
           lyrics_dir = pathlib.Path("lyrics")
           artwork_dir = pathlib.Path("artwork")
+          info_dir = pathlib.Path("info")
           isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml\.gz$")
           artwork_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.jpeg$")
+          info_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.xml\.gz$")
+
+          def local(tag):
+              return tag.rsplit("}", 1)[-1]
+
+          def child(elem, name):
+              for c in elem:
+                  if local(c.tag) == name:
+                      return c
+              return None
+
+          def text_of(elem):
+              return (elem.text or "").strip()
 
           seen = {}
           track_isrcs = set()
+          artwork_isrcs = set()
 
           if lyrics_dir.exists():
               for path in sorted(p for p in lyrics_dir.rglob("*") if p.is_file()):
@@ -78,10 +97,9 @@ jobs:
                       errors.append(f"{path}: XML parse error: {exc}")
                       continue
 
-                  local = root.tag.rsplit("}", 1)[-1]
-                  if local != "tt":
+                  if local(root.tag) != "tt":
                       errors.append(f"{path}: root element is not <tt>")
-                  elif not any(child.tag.rsplit("}", 1)[-1] == "body" for child in root):
+                  elif not any(local(c.tag) == "body" for c in root):
                       errors.append(f"{path}: missing <body> element")
 
           if artwork_dir.exists():
@@ -101,6 +119,7 @@ jobs:
                   seen_artwork[path.name] = path
 
                   isrc = path.name.rsplit(".jpeg", 1)[0]
+                  artwork_isrcs.add(isrc)
                   if isrc not in track_isrcs:
                       errors.append(f"{path}: no track lyrics/{isrc}.ttml.gz exists for this artwork")
 
@@ -116,8 +135,98 @@ jobs:
                   elif not art.startswith(b"\xff\xd8\xff"):
                       errors.append(f"{path}: not a JPEG file")
 
+          if info_dir.exists():
+              seen_info = {}
+              for path in sorted(p for p in info_dir.rglob("*") if p.is_file()):
+                  if path.name.startswith("."):
+                      continue
+                  if not path.name.endswith(".xml.gz"):
+                      errors.append(f"{path}: only <ISRC>.xml.gz files are allowed under info/")
+                      continue
+                  if not info_re.match(path.name):
+                      errors.append(f"{path}: filename should be an ISRC plus .xml.gz (e.g. QZHNC1933865.xml.gz)")
+                      continue
+                  if path.name in seen_info:
+                      errors.append(f"{path}: duplicate ISRC, already used by {seen_info[path.name]}")
+                  seen_info[path.name] = path
+
+                  isrc = path.name.rsplit(".xml.gz", 1)[0]
+                  has_track = isrc in track_isrcs
+                  has_artwork = isrc in artwork_isrcs
+
+                  try:
+                      with gzip.open(path, "rb") as fh:
+                          data = fh.read(MAX_BYTES + 1)
+                  except (OSError, EOFError, zlib.error) as exc:
+                      errors.append(f"{path}: gzip error: {exc}")
+                      continue
+
+                  if len(data) > MAX_BYTES:
+                      errors.append(f"{path}: uncompressed size is larger than {MAX_BYTES} bytes")
+                      continue
+
+                  try:
+                      root = ET.fromstring(data)
+                  except ET.ParseError as exc:
+                      errors.append(f"{path}: XML parse error: {exc}")
+                      continue
+
+                  if local(root.tag) != "track":
+                      errors.append(f"{path}: root element is not <track>")
+                      continue
+
+                  if (root.get("isrc") or "").strip() != isrc:
+                      errors.append(f"{path}: <track isrc> should be {isrc}")
+
+                  flags = child(root, "flags")
+                  media = child(root, "media")
+                  credits = child(root, "credits")
+                  if flags is None:
+                      errors.append(f"{path}: missing <flags> element")
+                  if media is None:
+                      errors.append(f"{path}: missing <media> element")
+                  if credits is None:
+                      errors.append(f"{path}: missing <credits> element")
+
+                  if flags is not None:
+                      values = {}
+                      for name in BOOL_FLAGS:
+                          el = child(flags, name)
+                          val = text_of(el) if el is not None else ""
+                          if val not in ("true", "false"):
+                              errors.append(f"{path}: <flags>/<{name}> is missing or not true/false")
+                          else:
+                              values[name] = val == "true"
+
+                      st = child(flags, "sync_type")
+                      sv = text_of(st) if st is not None else ""
+                      if sv not in SYNC_TYPES:
+                          errors.append(f"{path}: <flags>/<sync_type> must be one of: {', '.join(sorted(SYNC_TYPES))}")
+
+                      if "has_lyrics" in values and values["has_lyrics"] != has_track:
+                          state = "exists" if has_track else "is missing"
+                          errors.append(f"{path}: <flags>/<has_lyrics> is {str(values['has_lyrics']).lower()} but lyrics/{isrc}.ttml.gz {state}")
+                      if "has_artwork" in values and values["has_artwork"] != has_artwork:
+                          state = "exists" if has_artwork else "is missing"
+                          errors.append(f"{path}: <flags>/<has_artwork> is {str(values['has_artwork']).lower()} but artwork/{isrc}.jpeg {state}")
+
+                  if media is not None:
+                      dur_el = child(media, "duration_ms")
+                      dur = text_of(dur_el) if dur_el is not None else ""
+                      if not re.fullmatch(r"\d+", dur) or int(dur) <= 0:
+                          errors.append(f"{path}: <media>/<duration_ms> is missing or not a positive whole number")
+                      src_el = child(media, "source")
+                      if src_el is None or not text_of(src_el):
+                          errors.append(f"{path}: <media>/<source> is missing or empty")
+
+                  if credits is not None:
+                      for name in ("title", "artist", "label"):
+                          el = child(credits, name)
+                          if el is None or not text_of(el):
+                              errors.append(f"{path}: <credits>/<{name}> is missing or empty")
+
           if errors:
               print("\n".join(errors))
               raise SystemExit(1)
-          print("All lyrics and artwork files passed validation.")
+          print("All lyrics, artwork and info files passed validation.")
           EOF
