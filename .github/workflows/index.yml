@@ -1,0 +1,83 @@
+name: Lyrics Index
+
+on:
+  pull_request:
+    paths:
+      - "lyrics/**/*.ttml.gz"
+      - "scripts/build_index.py"
+      - ".github/workflows/index.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "lyrics/**/*.ttml.gz"
+      - "scripts/build_index.py"
+      - ".github/workflows/index.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Validate gzipped TTML XML and filenames
+        run: |
+          python3 - <<'EOF'
+          import gzip, pathlib, re, xml.etree.ElementTree as ET
+
+          lyrics_dir = pathlib.Path("lyrics")
+          if not lyrics_dir.exists():
+              raise SystemExit(0)
+
+          errors = []
+          isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml\.gz$")
+
+          for path in sorted(lyrics_dir.glob("*.ttml.gz")):
+              if not isrc_re.match(path.name):
+                  errors.append(f"{path}: expected <ISRC>.ttml.gz")
+              try:
+                  with gzip.open(path, "rb") as f:
+                      root = ET.parse(f).getroot()
+                  if not root.tag.endswith("tt"):
+                      errors.append(f"{path}: root element is not <tt>")
+              except (OSError, gzip.BadGzipFile) as exc:
+                  errors.append(f"{path}: invalid gzip file: {exc}")
+              except ET.ParseError as exc:
+                  errors.append(f"{path}: XML parse error: {exc}")
+
+          if errors:
+              print("\n".join(errors))
+              raise SystemExit(1)
+          print("All .ttml.gz files passed validation.")
+          EOF
+
+  build-index:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Generate index.json
+        run: python3 scripts/build_index.py
+
+      - name: Commit updated index.json
+        run: |
+          if git diff --quiet index.json; then
+            echo "index.json is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.json
+          git commit -m "chore: update index.json"
+          git push
