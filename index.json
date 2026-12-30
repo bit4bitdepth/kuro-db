@@ -27,6 +27,49 @@
       ]
     },
     {
+      "isrc": "QZ45A1600041",
+      "track_id": "KURO-YN2Q3GAD",
+      "title": "X",
+      "artist": "21 Savage",
+      "album": "Savage Mode",
+      "label": "Slaughter Gang",
+      "duration_ms": 258880,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": true,
+      "sync_type": "word",
+      "source": "ttml",
+      "bpm": 149.0,
+      "key": "Bm",
+      "language": "en",
+      "album_artist": "21 Savage",
+      "composers": "Likely; 21 Savage, Future, Metro Boomin'",
+      "lyricists": "21 Savage, Future, Metro Boomin'",
+      "producers": "Metro Boomin'",
+      "publisher": "Lyrics © Universal Music Publishing Group, Warner Chappell Music, Inc.",
+      "copyright": "2016 Slaughter Gang",
+      "release_date": "2016-06-14",
+      "upc": "886446010236",
+      "catalog_number": "3",
+      "tags": [
+        "hip-hop",
+        "rap",
+        "2016"
+      ],
+      "extra": {
+        "ISNI": "0000000465537482",
+        "EAN": "0886446010236",
+        "Genre": "Hip-Hop / Rap",
+        "Track": "3",
+        "Disc": "1",
+        "BPM Source": "Synced from TIDAL",
+        "Key Source": "Synced from TIDAL",
+        "Timing Profile": "amll",
+        "Metadata Source": "LyricFind"
+      }
+    },
+    {
       "isrc": "QZHNC1933865",
       "track_id": "KURO-LKTX3TSB",
       "title": "Rollin'",
@@ -107,48 +150,6 @@
       ],
       "extra": {
         "variant": "alternate ISRC release"
-      }
-    },
-    {
-      "isrc": "QZ45A1600041",
-      "title": "X",
-      "artist": "21 Savage",
-      "album": "Savage Mode",
-      "label": "Slaughter Gang",
-      "duration_ms": 258880,
-      "has_lyrics": true,
-      "has_artwork": true,
-      "instrumental": false,
-      "explicit": true,
-      "sync_type": "word",
-      "source": "ttml",
-      "bpm": 149,
-      "key": "Bm",
-      "language": "en",
-      "album_artist": "21 Savage",
-      "composers": "Likely; 21 Savage, Future, Metro Boomin'",
-      "lyricists": "21 Savage, Future, Metro Boomin'",
-      "producers": "Metro Boomin'",
-      "publisher": "Lyrics © Universal Music Publishing Group, Warner Chappell Music, Inc.",
-      "copyright": "2016 Slaughter Gang",
-      "release_date": "2016-06-14",
-      "upc": "886446010236",
-      "catalog_number": "3",
-      "tags": [
-        "hip-hop",
-        "rap",
-        "2016"
-      ],
-      "extra": {
-        "ISNI": "0000000465537482",
-        "EAN": "0886446010236",
-        "Genre": "Hip-Hop / Rap",
-        "Track": "3",
-        "Disc": "1",
-        "BPM Source": "Synced from TIDAL",
-        "Key Source": "Synced from TIDAL",
-        "Timing Profile": "amll",
-        "Metadata Source": "LyricFind"
       }
     }
   ]
