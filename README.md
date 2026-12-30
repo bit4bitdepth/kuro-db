@@ -1,3 +1,4 @@
+#### I luv u ❤️‍🔥
 # Kuro
 ## Just another lyrics database.
 
