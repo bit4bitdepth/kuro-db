@@ -1,4 +1,4 @@
-#### I luv u ❤️‍🔥
+#### I luv u, can we have a partnership ❤️‍🔥
 # Kuro
 ## Just another lyrics database.
 
