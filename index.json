@@ -1,0 +1,61 @@
+{
+  "count": 4,
+  "tracks": [
+    {
+      "isrc": "NLRD52678189",
+      "title": "Where the Ho Ho Ho's",
+      "artist": "Yuno Miles",
+      "album": "Hallwood",
+      "label": "Hallwood",
+      "duration_ms": 214000,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": true,
+      "sync_type": "word",
+      "source": "LyricFind"
+    },
+    {
+      "isrc": "QZHNC1933865",
+      "title": "Rollin'",
+      "artist": "King Von, YNW Melly",
+      "album": "Only the Family Entertainment",
+      "label": "Only the Family Entertainment",
+      "duration_ms": 214000,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": true,
+      "sync_type": "word",
+      "source": "LyricFind"
+    },
+    {
+      "isrc": "USAT21602376",
+      "title": "Sideline Watching",
+      "artist": "Lil Uzi Vert",
+      "album": "Atlantic Records",
+      "label": "Atlantic Records",
+      "duration_ms": 214000,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": true,
+      "sync_type": "word",
+      "source": "LyricFind"
+    },
+    {
+      "isrc": "USAT22202664",
+      "title": "Sideline Watching",
+      "artist": "Lil Uzi Vert",
+      "album": "Atlantic Records",
+      "label": "Atlantic Records",
+      "duration_ms": 214000,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": true,
+      "sync_type": "word",
+      "source": "LyricFind"
+    }
+  ]
+}
