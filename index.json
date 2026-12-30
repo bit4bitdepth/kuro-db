@@ -1,5 +1,5 @@
 {
-  "count": 5,
+  "count": 6,
   "tracks": [
     {
       "isrc": "NLRD52678189",
@@ -38,9 +38,8 @@
       "has_artwork": true,
       "instrumental": false,
       "explicit": true,
-      "sync_type": "word",
-      "source": "ttml",
-      "bpm": 149.0,
+      "sync_type": "ttml",
+      "bpm": 149,
       "key": "Bm",
       "language": "en",
       "album_artist": "21 Savage",
@@ -83,7 +82,7 @@
       "explicit": true,
       "sync_type": "word",
       "source": "LyricFind",
-      "bpm": 135.0,
+      "bpm": 135,
       "key": "Gm",
       "language": "en",
       "album_artist": "King Von",
@@ -113,7 +112,7 @@
       "source": "LyricFind",
       "language": "en",
       "producers": "Zaytoven",
-      "copyright": "℗ 2016 Atlantic Recording Corporation",
+      "copyright": "û 2016 Atlantic Recording Corporation",
       "release_date": "2016-07-31",
       "release_country": "US",
       "release_type": "album",
@@ -139,7 +138,7 @@
       "source": "LyricFind",
       "language": "en",
       "producers": "Zaytoven",
-      "copyright": "℗ 2016 Atlantic Recording Corporation",
+      "copyright": "û 2016 Atlantic Recording Corporation",
       "release_date": "2016-07-31",
       "release_country": "US",
       "release_type": "album",
@@ -151,6 +150,31 @@
       "extra": {
         "variant": "alternate ISRC release"
       }
+    },
+    {
+      "isrc": "USJAY0900287",
+      "title": "Un-Thinkable (I'm Ready)",
+      "artist": "Alicia Keys",
+      "album": "The Element Of Freedom",
+      "label": "J Records",
+      "duration_ms": 249000,
+      "has_lyrics": true,
+      "has_artwork": true,
+      "instrumental": false,
+      "explicit": false,
+      "sync_type": "word",
+      "source": "BetterLyrics",
+      "bpm": 86,
+      "key": "G",
+      "language": "en",
+      "composers": "Alicia Keys, Aubrey Graham, Kerry Brothers Jr., Noah Shebib",
+      "producers": "Alicia Keys, Kerry Brothers Jr., Noah 40 Shebib",
+      "release_date": "2009-12-15",
+      "release_type": "single",
+      "tags": [
+        "r&b",
+        "soul"
+      ]
     }
   ]
 }
