@@ -87,6 +87,8 @@ jobs:
 
           changed_files = {}
           pending = pathlib.Path("info/addTrackId.xml.gz")
+          pending_lyrics = pathlib.Path("lyrics/addTrackId.ttml.gz")
+          pending_artwork = pathlib.Path("artwork/addTrackId.jpeg")
           pending_done = False
 
           if pending.exists():
@@ -105,15 +107,19 @@ jobs:
                   print("Could not generate a free track ID. Try again.")
                   raise SystemExit(1)
 
-              # The song has no lyrics or artwork yet. The workflow sets both flags
-              # from the real folders on every later push.
+              if not pending_artwork.exists():
+                  print("artwork/addTrackId.jpeg is required. Add the cover artwork and push again.")
+                  raise SystemExit(1)
+              has_lyrics = pending_lyrics.exists()
+              has_artwork = True
               flags = child(root, "flags")
-              if flags is not None:
-                  for name in ("has_lyrics", "has_artwork"):
-                      el = child(flags, name)
-                      if el is None:
-                          el = ET.SubElement(flags, name)
-                      el.text = "false"
+              if flags is None:
+                  flags = ET.SubElement(root, "flags")
+              for name, present in (("has_lyrics", has_lyrics), ("has_artwork", has_artwork)):
+                  el = child(flags, name)
+                  if el is None:
+                      el = ET.SubElement(flags, name)
+                  el.text = "true" if present else "false"
 
               root.set("isrc", new_id)
               root.set("track_id", new_id)
@@ -124,7 +130,16 @@ jobs:
               pending_done = True
               print("Assigned track ID: " + new_id)
               print("info/addTrackId.xml.gz was renamed to info/" + new_id + ".xml.gz.")
-              print("Now add lyrics/" + new_id + ".ttml.gz and artwork/" + new_id + ".jpeg with this ID.")
+              if has_lyrics:
+                  pending_lyrics.replace(pathlib.Path("lyrics") / (new_id + ".ttml.gz"))
+                  print("lyrics/addTrackId.ttml.gz was renamed to lyrics/" + new_id + ".ttml.gz.")
+              if has_artwork:
+                  pending_artwork.replace(pathlib.Path("artwork") / (new_id + ".jpeg"))
+                  print("artwork/addTrackId.jpeg was renamed to artwork/" + new_id + ".jpeg.")
+              if not has_lyrics:
+                  print("Now add lyrics/" + new_id + ".ttml.gz with this ID.")
+              if not has_artwork:
+                  print("Now add artwork/" + new_id + ".jpeg with this ID.")
 
           # Every track gets a KURO track ID, also tracks that already have an ISRC.
           info_dir = pathlib.Path("info")
@@ -361,6 +376,8 @@ jobs:
                   isrc = path.name.rsplit(".xml.gz", 1)[0]
                   has_track = isrc in track_isrcs
                   has_artwork = isrc in artwork_isrcs
+                  if not has_artwork:
+                      errors.append(f"{path}: artwork/{isrc}.jpeg is missing; every track needs artwork")
 
                   try:
                       with gzip.open(path, "rb") as fh:
@@ -1219,10 +1236,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A index.json info search-index.json
+          git add -A lyrics artwork info index.json search-index.json
           if git diff --cached --quiet; then
-            echo "index.json, search-index.json and info files are already up to date."
+            echo "Catalog files are already up to date."
             exit 0
           fi
-          git commit -m "chore: sync index.json, search-index.json and info files"
+          git commit -m "chore: sync catalog files"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
