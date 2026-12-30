@@ -35,6 +35,87 @@ jobs:
             git fetch -q --depth=1 origin "$BEFORE" || true
           fi
 
+      - name: Assign track IDs
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          python3 - <<'EOF'
+          import gzip, json, pathlib, re, secrets, xml.etree.ElementTree as ET
+
+          pending = pathlib.Path("info/addTrackId.xml.gz")
+          if not pending.exists():
+              print("No info/addTrackId.xml.gz file. Nothing to assign.")
+              raise SystemExit(0)
+
+          ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+          try:
+              with gzip.open(pending, "rb") as fh:
+                  data = fh.read()
+              root = ET.fromstring(data)
+          except (OSError, EOFError, ET.ParseError) as exc:
+              print("info/addTrackId.xml.gz: cannot read gzip XML: " + str(exc))
+              raise SystemExit(1)
+
+          def local(tag):
+              return tag.rsplit("}", 1)[-1]
+
+          def child(elem, name):
+              for c in elem:
+                  if local(c.tag) == name:
+                      return c
+              return None
+
+          if local(root.tag) != "track":
+              print("info/addTrackId.xml.gz: root element must be <track>")
+              raise SystemExit(1)
+
+          # The song has no lyrics or artwork yet. The workflow sets both flags
+          # from the real folders on every later push.
+          flags = child(root, "flags")
+          if flags is not None:
+              for name in ("has_lyrics", "has_artwork"):
+                  el = child(flags, name)
+                  if el is None:
+                      el = ET.SubElement(flags, name)
+                  el.text = "false"
+
+          used = set()
+          for folder, suffix in (("info", ".xml.gz"), ("lyrics", ".ttml.gz"), ("artwork", ".jpeg")):
+              d = pathlib.Path(folder)
+              if d.exists():
+                  for f in d.iterdir():
+                      if f.is_file() and f.name.endswith(suffix):
+                          used.add(f.name[: -len(suffix)].upper())
+          idx = pathlib.Path("index.json")
+          if idx.is_file():
+              try:
+                  for e in json.loads(idx.read_text(encoding="utf-8")).get("tracks", []):
+                      if isinstance(e, dict) and e.get("isrc"):
+                          used.add(str(e["isrc"]).upper())
+              except (ValueError, AttributeError):
+                  pass
+
+          new_id = ""
+          for _ in range(50):
+              cand = "KURO-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
+              if cand not in used:
+                  new_id = cand
+                  break
+          if not new_id:
+              print("Could not generate a free track ID. Try again.")
+              raise SystemExit(1)
+
+          root.set("isrc", new_id)
+          ET.indent(root, space="  ")
+          text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+          target = pathlib.Path("info") / (new_id + ".xml.gz")
+          target.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0))
+          pending.unlink()
+          print("Assigned track ID: " + new_id)
+          print("info/addTrackId.xml.gz was renamed to info/" + new_id + ".xml.gz.")
+          print("Now add lyrics/" + new_id + ".ttml.gz and artwork/" + new_id + ".jpeg with this ID.")
+          EOF
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -55,9 +136,10 @@ jobs:
           lyrics_dir = pathlib.Path("lyrics")
           artwork_dir = pathlib.Path("artwork")
           info_dir = pathlib.Path("info")
-          isrc_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.ttml\.gz$")
-          artwork_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.jpeg$")
-          info_re = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}\.xml\.gz$")
+          ID_PATTERN = r"(?:[A-Z]{2}[A-Z0-9]{3}\d{7}|KURO-[A-Z0-9]{8})"
+          isrc_re = re.compile(r"^" + ID_PATTERN + r"\.ttml\.gz$")
+          artwork_re = re.compile(r"^" + ID_PATTERN + r"\.jpeg$")
+          info_re = re.compile(r"^" + ID_PATTERN + r"\.xml\.gz$")
 
           def local(tag):
               return tag.rsplit("}", 1)[-1]
@@ -84,7 +166,7 @@ jobs:
                       continue
 
                   if not isrc_re.match(path.name):
-                      errors.append(f"{path}: filename should be an ISRC plus .ttml.gz (e.g. QZHNC1933865.ttml.gz)")
+                      errors.append(f"{path}: filename should be an ISRC or track ID plus .ttml.gz (e.g. QZHNC1933865.ttml.gz or KURO-ABCD2345.ttml.gz)")
                   if path.name in seen:
                       errors.append(f"{path}: duplicate ISRC, already used by {seen[path.name]}")
                   seen[path.name] = path
@@ -122,7 +204,7 @@ jobs:
                       continue
 
                   if not artwork_re.match(path.name):
-                      errors.append(f"{path}: filename should be an ISRC plus .jpeg (e.g. QZHNC1933865.jpeg)")
+                      errors.append(f"{path}: filename should be an ISRC or track ID plus .jpeg (e.g. QZHNC1933865.jpeg or KURO-ABCD2345.jpeg)")
                       continue
                   if path.name in seen_artwork:
                       errors.append(f"{path}: duplicate ISRC, already used by {seen_artwork[path.name]}")
@@ -153,8 +235,11 @@ jobs:
                   if not path.name.endswith(".xml.gz"):
                       errors.append(f"{path}: only <ISRC>.xml.gz files are allowed under info/")
                       continue
+                  if path.name == "addTrackId.xml.gz":
+                      errors.append(f"{path}: addTrackId.xml.gz gets a track ID on push to main. Do not add it in a pull request.")
+                      continue
                   if not info_re.match(path.name):
-                      errors.append(f"{path}: filename should be an ISRC plus .xml.gz (e.g. QZHNC1933865.xml.gz)")
+                      errors.append(f"{path}: filename should be an ISRC or track ID plus .xml.gz (e.g. QZHNC1933865.xml.gz or KURO-ABCD2345.xml.gz)")
                       continue
                   if path.name in seen_info:
                       errors.append(f"{path}: duplicate ISRC, already used by {seen_info[path.name]}")
@@ -213,12 +298,15 @@ jobs:
                       if sv not in SYNC_TYPES:
                           errors.append(f"{path}: <flags>/<sync_type> must be one of: {', '.join(sorted(SYNC_TYPES))}")
 
-                      if "has_lyrics" in values and values["has_lyrics"] != has_track:
-                          state = "exists" if has_track else "is missing"
-                          errors.append(f"{path}: <flags>/<has_lyrics> is {str(values['has_lyrics']).lower()} but lyrics/{isrc}.ttml.gz {state}")
-                      if "has_artwork" in values and values["has_artwork"] != has_artwork:
-                          state = "exists" if has_artwork else "is missing"
-                          errors.append(f"{path}: <flags>/<has_artwork> is {str(values['has_artwork']).lower()} but artwork/{isrc}.jpeg {state}")
+                      # Track IDs get these two flags from the real folders in the sync step,
+                      # so adding lyrics or artwork later does not fail validation.
+                      if not isrc.startswith("KURO-"):
+                          if "has_lyrics" in values and values["has_lyrics"] != has_track:
+                              state = "exists" if has_track else "is missing"
+                              errors.append(f"{path}: <flags>/<has_lyrics> is {str(values['has_lyrics']).lower()} but lyrics/{isrc}.ttml.gz {state}")
+                          if "has_artwork" in values and values["has_artwork"] != has_artwork:
+                              state = "exists" if has_artwork else "is missing"
+                              errors.append(f"{path}: <flags>/<has_artwork> is {str(values['has_artwork']).lower()} but artwork/{isrc}.jpeg {state}")
 
                   if media is not None:
                       dur_el = child(media, "duration_ms")
@@ -336,7 +424,7 @@ jobs:
           SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           URL_RE = re.compile(r"https?://\S+")
-          ISRC_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{3}\d{7}")
+          ISRC_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{3}\d{7}|KURO-[A-Z0-9]{8}")
           KNOWN_KEYS = {
               "isrc", "title", "artist", "album", "label", "duration_ms", "has_lyrics", "has_artwork",
               "instrumental", "explicit", "sync_type", "source", "bpm", "key", "time_signature",
@@ -496,7 +584,7 @@ jobs:
                   return "" if v is None else str(v).strip()
 
               if not ISRC_RE.fullmatch(isrc):
-                  err("isrc should be an ISRC like QZHNC1933865 (12 characters)")
+                  err("isrc should be an ISRC like QZHNC1933865 or a track ID like KURO-ABCD2345")
                   return None, problems
 
               for k in entry:
@@ -858,6 +946,30 @@ jobs:
               except ET.ParseError:
                   errors.append("info/" + isrc + ".xml.gz: invalid XML")
                   continue
+
+          # Keep info file flags true to the lyrics/ and artwork/ folders when files are added or removed.
+          for isrc, entry in final_index.items():
+              cur = cur_info.get(isrc)
+              if cur is None or isrc in writes or isrc in deletes:
+                  continue
+              try:
+                  root = ET.fromstring(cur)
+              except ET.ParseError:
+                  continue
+              flags = child(root, "flags")
+              if flags is None:
+                  continue
+              changed = False
+              for name in ("has_lyrics", "has_artwork"):
+                  el = child(flags, name)
+                  have = el is not None and (el.text or "").strip() == "true"
+                  if have != bool(entry.get(name, False)):
+                      changed = True
+              if changed:
+                  gen, probs = build_xml(isrc, entry, lyric_isrcs, art_isrcs)
+                  if gen and gen != cur:
+                      writes[isrc] = gen
+                      notes.append("Updated info/" + isrc + ".xml.gz flags from the lyrics/artwork folders.")
 
           if warnings:
               print("\n".join("Note: " + w for w in warnings))
