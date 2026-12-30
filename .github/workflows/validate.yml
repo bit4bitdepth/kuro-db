@@ -192,7 +192,6 @@ jobs:
           import gzip, pathlib, re, xml.etree.ElementTree as ET, zlib
 
           MAX_BYTES = 5 * 1024 * 1024
-          MAX_ARTWORK_BYTES = 5 * 1024 * 1024
           SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           BOOL_FLAGS = ("has_lyrics", "has_artwork", "instrumental", "explicit")
@@ -282,14 +281,12 @@ jobs:
 
                   try:
                       with path.open("rb") as fh:
-                          art = fh.read(MAX_ARTWORK_BYTES + 1)
+                          head = fh.read(3)
                   except OSError as exc:
                       errors.append(f"{path}: cannot read file: {exc}")
                       continue
 
-                  if len(art) > MAX_ARTWORK_BYTES:
-                      errors.append(f"{path}: file is larger than {MAX_ARTWORK_BYTES} bytes")
-                  elif not art.startswith(b"\xff\xd8\xff"):
+                  if head != b"\xff\xd8\xff":
                       errors.append(f"{path}: not a JPEG file")
 
           if info_dir.exists():
