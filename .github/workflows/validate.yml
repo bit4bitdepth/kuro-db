@@ -192,7 +192,7 @@ jobs:
           import gzip, pathlib, re, xml.etree.ElementTree as ET, zlib
 
           MAX_BYTES = 5 * 1024 * 1024
-          SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
+          SYNC_TYPES = {"syllable", "word", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           BOOL_FLAGS = ("has_lyrics", "has_artwork", "instrumental", "explicit")
           errors = []
@@ -253,10 +253,60 @@ jobs:
                       errors.append(f"{path}: XML parse error: {exc}")
                       continue
 
+                  body = child(root, "body")
                   if local(root.tag) != "tt":
                       errors.append(f"{path}: root element is not <tt>")
-                  elif not any(local(c.tag) == "body" for c in root):
+                  elif not root.tag.startswith("{http://www.w3.org/ns/ttml}"):
+                      errors.append(f"{path}: <tt> must use the namespace http://www.w3.org/ns/ttml")
+                  if body is None:
                       errors.append(f"{path}: missing <body> element")
+
+                  def ts_ms(value):
+                      m = re.fullmatch(r"(\d{2,}):(\d{2}):(\d{2})\.(\d{3})", value or "")
+                      if not m:
+                          return None
+                      if int(m.group(2)) > 59 or int(m.group(3)) > 59:
+                          return None
+                      return ((int(m.group(1)) * 60 + int(m.group(2))) * 60 + int(m.group(3))) * 1000 + int(m.group(4))
+
+                  if body is not None:
+                      ps = [e for e in body.iter() if local(e.tag) == "p"]
+                      if not ps:
+                          errors.append(f"{path}: lyrics have no <p> lines")
+                      for li, p in enumerate(ps, 1):
+                          pb, pe = ts_ms(p.get("begin")), ts_ms(p.get("end"))
+                          if pb is None or pe is None:
+                              errors.append(f"{path}: line {li}: <p> needs begin and end times like 00:00:01.000")
+                              continue
+                          if pe <= pb:
+                              errors.append(f"{path}: line {li}: end time must be after begin time")
+                          if (p.text or "").strip():
+                              errors.append(f"{path}: line {li}: has text outside timed spans; line-by-line lyrics are not allowed")
+                          tops = [c for c in p if local(c.tag) == "span"]
+                          for c in p:
+                              if local(c.tag) != "span":
+                                  errors.append(f"{path}: line {li}: <p> may only contain timed <span> elements")
+                          if not tops:
+                              errors.append(f"{path}: line {li}: has no timed word or syllable spans; line-by-line lyrics are not allowed")
+                              continue
+                          all_spans = [e for e in p.iter() if local(e.tag) == "span"]
+                          for si, sp in enumerate(all_spans, 1):
+                              if not all(local(c2.tag) == "span" for c2 in sp):
+                                  errors.append(f"{path}: line {li}, span {si}: may only contain text and nested <span> elements")
+                              if (sp.tail or "").strip():
+                                  errors.append(f"{path}: line {li}, span {si}: has text outside timed spans")
+                              if (sp.text or "").strip() and list(sp):
+                                  errors.append(f"{path}: line {li}, span {si}: has text outside timed child spans")
+                              sb, se = ts_ms(sp.get("begin")), ts_ms(sp.get("end"))
+                              if sb is None or se is None:
+                                  errors.append(f"{path}: line {li}, span {si}: needs begin and end times like 00:00:01.000")
+                                  continue
+                              if se <= sb:
+                                  errors.append(f"{path}: line {li}, span {si}: end time must be after begin time")
+                              if sb < pb or se > pe:
+                                  errors.append(f"{path}: line {li}, span {si}: time is outside its <p> line")
+                          if not any("".join(sp.itertext()).strip() for sp in all_spans):
+                              errors.append(f"{path}: line {li}: has no timed text spans")
 
           if artwork_dir.exists():
               seen_artwork = {}
@@ -371,6 +421,8 @@ jobs:
                       sv = text_of(st) if st is not None else ""
                       if sv not in SYNC_TYPES:
                           errors.append(f"{path}: <flags>/<sync_type> must be one of: {', '.join(sorted(SYNC_TYPES))}")
+                      elif has_track and not values.get("instrumental", False) and sv not in ("word", "syllable"):
+                          errors.append(f"{path}: <flags>/<sync_type> must be word or syllable when the track has lyrics; line-by-line lyrics are not allowed")
 
                       # Track IDs get these two flags from the real folders in the sync step,
                       # so adding lyrics or artwork later does not fail validation.
@@ -495,7 +547,7 @@ jobs:
           python3 - <<'EOF'
           import gzip, json, os, pathlib, re, secrets, subprocess, sys, xml.etree.ElementTree as ET
 
-          SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
+          SYNC_TYPES = {"syllable", "word", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           URL_RE = re.compile(r"https?://\S+")
           ISRC_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{3}\d{7}|KURO-[A-Z0-9]{8}")
@@ -1141,6 +1193,19 @@ jobs:
               idx_path.write_text(new_text, encoding="utf-8")
               notes.append("Updated index.json.")
 
+          search_tracks = []
+          for t in tracks:
+              item = {}
+              for k in ("isrc", "track_id", "title", "artist", "album", "label", "duration_ms", "has_lyrics", "has_artwork", "instrumental", "explicit", "sync_type", "language", "tags", "release_date"):
+                  if k in t:
+                      item[k] = t[k]
+              search_tracks.append(item)
+          search_text = json.dumps({"count": len(search_tracks), "tracks": search_tracks}, ensure_ascii=False) + "\n"
+          search_path = pathlib.Path("search-index.json")
+          if not search_path.is_file() or search_path.read_text(encoding="utf-8") != search_text:
+              search_path.write_text(search_text, encoding="utf-8")
+              notes.append("Updated search-index.json.")
+
           if notes:
               print("\n".join(notes))
           else:
@@ -1154,10 +1219,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A index.json info
+          git add -A index.json info search-index.json
           if git diff --cached --quiet; then
-            echo "index.json and info files are already up to date."
+            echo "index.json, search-index.json and info files are already up to date."
             exit 0
           fi
-          git commit -m "chore: sync index.json and info files"
+          git commit -m "chore: sync index.json, search-index.json and info files"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
