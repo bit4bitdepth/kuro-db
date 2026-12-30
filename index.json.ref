@@ -1,0 +1,76 @@
+index.json — Field Reference
+============================
+
+The file has two top-level fields:
+
+- count  : number of tracks (the workflow fills this itself)
+- tracks : list of track entries
+
+Each track entry can have the fields below.
+
+ALWAYS THERE
+------------
+
+isrc        Track ID, 12 characters (for example QZHNC1933865)
+title       Song title
+artist      Artist name
+album       Album name (uses label if you leave it empty)
+label       Record label
+duration_ms Song length in milliseconds (whole number, more than 0)
+has_lyrics  true or false - set by the workflow from the lyrics/ folder
+has_artwork true or false - set by the workflow from the artwork/ folder
+
+FLAGS (optional)
+----------------
+
+instrumental  true or false
+explicit      true or false
+sync_type     One of: syllable, word, line, plain, unsynced
+
+MEDIA (optional)
+----------------
+
+source          Where the data came from, for example: manual
+bpm             Tempo, positive number
+key             Musical key, for example: Am
+time_signature  For example: 4/4
+language        Language code, for example: en or pt-BR
+bitrate_kbps    Audio bitrate, positive whole number
+preview_url     Link that starts with http:// or https://
+file_format     For example: flac
+
+CREDITS (optional)
+------------------
+
+album_artist  Album artist
+composers     Composer names
+lyricists     Lyricist names
+producers     Producer names
+publisher     Publisher
+copyright     Copyright text
+
+RELEASE (optional)
+------------------
+
+release_date    2020, 2020-03 or 2020-03-06
+release_country Two-letter code, for example: US
+release_type    One of: single, ep, album, compilation, live, soundtrack, other
+upc             12 to 14 digits
+iswc            For example: T-123456789-0
+catalog_number  Label catalog number (text)
+
+LISTS AND EXTRAS (optional)
+---------------------------
+
+tags   List of words, for example: ["rap", "2019"]
+links  Name -> URL list, for example: {"Genius": "https://..."}
+extra  Name -> text list for anything else, for example: {"Mood": "dark"}
+
+NOTES
+-----
+
+- Leave optional fields out if you do not need them.
+- Unknown fields are ignored with a note in the workflow log.
+- If you edit index.json, the workflow updates the matching info/<ISRC>.xml.gz file.
+- If you edit an info file, the workflow updates index.json.
+- Edit only one of the two in the same push.
