@@ -19,7 +19,11 @@
       "producers": "Mikey",
       "release_date": "2026-12-09",
       "release_type": "album",
-      "tags": ["hip-hop", "rap", "christmas"]
+      "tags": [
+        "hip-hop",
+        "rap",
+        "christmas"
+      ]
     },
     {
       "isrc": "QZHNC1933865",
@@ -34,7 +38,7 @@
       "explicit": true,
       "sync_type": "word",
       "source": "LyricFind",
-      "bpm": 135,
+      "bpm": 135.0,
       "key": "Gm",
       "language": "en",
       "album_artist": "King Von",
@@ -42,7 +46,11 @@
       "producers": "Blue Nightmare, Dr Flow",
       "release_date": "2020-03-06",
       "release_type": "album",
-      "tags": ["hip-hop", "rap", "drill"]
+      "tags": [
+        "hip-hop",
+        "rap",
+        "drill"
+      ]
     },
     {
       "isrc": "USAT21602376",
@@ -59,11 +67,15 @@
       "source": "LyricFind",
       "language": "en",
       "producers": "Zaytoven",
+      "copyright": "℗ 2016 Atlantic Recording Corporation",
       "release_date": "2016-07-31",
       "release_country": "US",
       "release_type": "album",
-      "copyright": "℗ 2016 Atlantic Recording Corporation",
-      "tags": ["hip-hop", "rap", "trap"]
+      "tags": [
+        "hip-hop",
+        "rap",
+        "trap"
+      ]
     },
     {
       "isrc": "USAT22202664",
@@ -80,11 +92,15 @@
       "source": "LyricFind",
       "language": "en",
       "producers": "Zaytoven",
+      "copyright": "℗ 2016 Atlantic Recording Corporation",
       "release_date": "2016-07-31",
       "release_country": "US",
       "release_type": "album",
-      "copyright": "℗ 2016 Atlantic Recording Corporation",
-      "tags": ["hip-hop", "rap", "trap"],
+      "tags": [
+        "hip-hop",
+        "rap",
+        "trap"
+      ],
       "extra": {
         "variant": "alternate ISRC release"
       }
