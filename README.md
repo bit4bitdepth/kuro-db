@@ -11,13 +11,13 @@
 Frontends can pull lyrics, artwork, and track metadata by ISRC from the Worker API (no file extension on API paths) or fall back to raw GitHub files:
 
 * **Lyrics (`.ttml.gz`):**
-  * API: `https://lyrics.alx.xyz.ci/api/v1/{isrc}`
+  * API: `https://kuro.alx.xyz.ci/api/v1/{isrc}`
   * Raw GitHub: `https://raw.githubusercontent.com/bit4bitdepth/kuro-db/main/lyrics/<isrc>.ttml.gz`
 * **Artwork (`.jpeg`):**
-  * API: `https://lyrics.alx.xyz.ci/get-artwork/{isrc}`
+  * API: `https://kuro.alx.xyz.ci/get-artwork/{isrc}`
   * Raw GitHub: `https://raw.githubusercontent.com/bit4bitdepth/kuro-db/main/artwork/<isrc>.jpeg`
 * **Track Info (`.xml.gz`):**
-  * API: `https://lyrics.alx.xyz.ci/get-info/{isrc}`
+  * API: `https://kuro.alx.xyz.ci/get-info/{isrc}`
   * Raw GitHub: `https://raw.githubusercontent.com/bit4bitdepth/kuro-db/main/info/<isrc>.xml.gz`
 
 ### `/get-info/` Schema
