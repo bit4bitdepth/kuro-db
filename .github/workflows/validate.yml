@@ -41,20 +41,8 @@ jobs:
           python3 - <<'EOF'
           import gzip, json, pathlib, re, secrets, xml.etree.ElementTree as ET
 
-          pending = pathlib.Path("info/addTrackId.xml.gz")
-          if not pending.exists():
-              print("No info/addTrackId.xml.gz file. Nothing to assign.")
-              raise SystemExit(0)
-
           ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-          try:
-              with gzip.open(pending, "rb") as fh:
-                  data = fh.read()
-              root = ET.fromstring(data)
-          except (OSError, EOFError, ET.ParseError) as exc:
-              print("info/addTrackId.xml.gz: cannot read gzip XML: " + str(exc))
-              raise SystemExit(1)
+          TRACK_ID_RE = re.compile(r"^KURO-[A-Z0-9]{8}$")
 
           def local(tag):
               return tag.rsplit("}", 1)[-1]
@@ -65,19 +53,10 @@ jobs:
                       return c
               return None
 
-          if local(root.tag) != "track":
-              print("info/addTrackId.xml.gz: root element must be <track>")
-              raise SystemExit(1)
-
-          # The song has no lyrics or artwork yet. The workflow sets both flags
-          # from the real folders on every later push.
-          flags = child(root, "flags")
-          if flags is not None:
-              for name in ("has_lyrics", "has_artwork"):
-                  el = child(flags, name)
-                  if el is None:
-                      el = ET.SubElement(flags, name)
-                  el.text = "false"
+          def write_xml(path, root):
+              ET.indent(root, space="  ")
+              text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+              path.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0))
 
           used = set()
           for folder, suffix in (("info", ".xml.gz"), ("lyrics", ".ttml.gz"), ("artwork", ".jpeg")):
@@ -90,30 +69,116 @@ jobs:
           if idx.is_file():
               try:
                   for e in json.loads(idx.read_text(encoding="utf-8")).get("tracks", []):
-                      if isinstance(e, dict) and e.get("isrc"):
-                          used.add(str(e["isrc"]).upper())
+                      if isinstance(e, dict):
+                          if e.get("isrc"):
+                              used.add(str(e["isrc"]).upper())
+                          if e.get("track_id"):
+                              used.add(str(e["track_id"]).upper())
               except (ValueError, AttributeError):
                   pass
 
-          new_id = ""
-          for _ in range(50):
-              cand = "KURO-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
-              if cand not in used:
-                  new_id = cand
-                  break
-          if not new_id:
-              print("Could not generate a free track ID. Try again.")
-              raise SystemExit(1)
+          def fresh_track_id():
+              for _ in range(50):
+                  cand = "KURO-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
+                  if cand not in used:
+                      used.add(cand)
+                      return cand
+              return ""
 
-          root.set("isrc", new_id)
-          ET.indent(root, space="  ")
-          text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
-          target = pathlib.Path("info") / (new_id + ".xml.gz")
-          target.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0))
-          pending.unlink()
-          print("Assigned track ID: " + new_id)
-          print("info/addTrackId.xml.gz was renamed to info/" + new_id + ".xml.gz.")
-          print("Now add lyrics/" + new_id + ".ttml.gz and artwork/" + new_id + ".jpeg with this ID.")
+          changed_files = {}
+          pending = pathlib.Path("info/addTrackId.xml.gz")
+          pending_done = False
+
+          if pending.exists():
+              try:
+                  with gzip.open(pending, "rb") as fh:
+                      root = ET.fromstring(fh.read())
+              except (OSError, EOFError, ET.ParseError) as exc:
+                  print("info/addTrackId.xml.gz: cannot read gzip XML: " + str(exc))
+                  raise SystemExit(1)
+              if local(root.tag) != "track":
+                  print("info/addTrackId.xml.gz: root element must be <track>")
+                  raise SystemExit(1)
+
+              new_id = fresh_track_id()
+              if not new_id:
+                  print("Could not generate a free track ID. Try again.")
+                  raise SystemExit(1)
+
+              # The song has no lyrics or artwork yet. The workflow sets both flags
+              # from the real folders on every later push.
+              flags = child(root, "flags")
+              if flags is not None:
+                  for name in ("has_lyrics", "has_artwork"):
+                      el = child(flags, name)
+                      if el is None:
+                          el = ET.SubElement(flags, name)
+                      el.text = "false"
+
+              root.set("isrc", new_id)
+              root.set("track_id", new_id)
+              target = pathlib.Path("info") / (new_id + ".xml.gz")
+              write_xml(target, root)
+              pending.unlink()
+              used.add(new_id)
+              pending_done = True
+              print("Assigned track ID: " + new_id)
+              print("info/addTrackId.xml.gz was renamed to info/" + new_id + ".xml.gz.")
+              print("Now add lyrics/" + new_id + ".ttml.gz and artwork/" + new_id + ".jpeg with this ID.")
+
+          # Every track gets a KURO track ID, also tracks that already have an ISRC.
+          info_dir = pathlib.Path("info")
+          track_id_owner = {}
+          for p in sorted(info_dir.iterdir()) if info_dir.exists() else []:
+              if not p.is_file() or not p.name.endswith(".xml.gz") or p.name.startswith("."):
+                  continue
+              if p.name == "addTrackId.xml.gz":
+                  continue
+              isrc = p.name[: -len(".xml.gz")].upper()
+              try:
+                  with gzip.open(p, "rb") as fh:
+                      root = ET.fromstring(fh.read())
+              except (OSError, EOFError, ET.ParseError) as exc:
+                  print(str(p) + ": cannot read gzip XML: " + str(exc))
+                  raise SystemExit(1)
+              if local(root.tag) != "track":
+                  continue
+
+              current = (root.get("track_id") or "").strip()
+              used.add(isrc)
+              if current:
+                  used.add(current)
+
+              if isrc.startswith("KURO-"):
+                  wanted = isrc
+              elif TRACK_ID_RE.fullmatch(current):
+                  wanted = current
+              else:
+                  wanted = fresh_track_id()
+                  if not wanted:
+                      print("Could not generate a free track ID. Try again.")
+                      raise SystemExit(1)
+                  root.set("track_id", wanted)
+                  changed_files[p] = root
+                  print("Assigned track ID " + wanted + " to info/" + p.name + ".")
+              used.add(wanted)
+              if wanted != current and not isrc.startswith("KURO-") and TRACK_ID_RE.fullmatch(current or ""):
+                  pass
+              elif wanted != current and isrc.startswith("KURO-"):
+                  root.set("track_id", wanted)
+                  changed_files[p] = root
+                  print("Assigned track ID " + wanted + " to info/" + p.name + ".")
+
+              if wanted in track_id_owner and track_id_owner[wanted] != isrc:
+                  print("info/" + p.name + ": track_id " + wanted + " is also used by track " + track_id_owner[wanted] + ". Each track needs a different track ID.")
+                  raise SystemExit(1)
+              track_id_owner[wanted] = isrc
+
+          for p, root in changed_files.items():
+              write_xml(p, root)
+
+          if not changed_files and not pending_done:
+              print("All tracks already have a unique track ID.")
           EOF
 
       - name: Set up Python
@@ -229,6 +294,7 @@ jobs:
 
           if info_dir.exists():
               seen_info = {}
+              seen_track_ids = {}
               for path in sorted(p for p in info_dir.rglob("*") if p.is_file()):
                   if path.name.startswith("."):
                       continue
@@ -272,6 +338,17 @@ jobs:
 
                   if (root.get("isrc") or "").strip() != isrc:
                       errors.append(f"{path}: <track isrc> should be {isrc}")
+
+                  tid = (root.get("track_id") or "").strip()
+                  if tid:
+                      if not re.fullmatch(r"KURO-[A-Z0-9]{8}", tid):
+                          errors.append(f"{path}: <track track_id> should look like KURO-ABCD2345")
+                      elif tid in seen_track_ids and seen_track_ids[tid] != isrc:
+                          errors.append(f"{path}: track_id {tid} is also used by track {seen_track_ids[tid]}. Each track needs a different track ID.")
+                      else:
+                          seen_track_ids[tid] = isrc
+                      if isrc.startswith("KURO-") and tid != isrc:
+                          errors.append(f"{path}: <track track_id> should be {isrc} for an unreleased track")
 
                   flags = child(root, "flags")
                   media = child(root, "media")
@@ -419,14 +496,15 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           python3 - <<'EOF'
-          import gzip, json, os, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
+          import gzip, json, os, pathlib, re, secrets, subprocess, sys, xml.etree.ElementTree as ET
 
           SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           URL_RE = re.compile(r"https?://\S+")
           ISRC_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{3}\d{7}|KURO-[A-Z0-9]{8}")
+          TRACK_ID_RE = re.compile(r"KURO-[A-Z0-9]{8}")
           KNOWN_KEYS = {
-              "isrc", "title", "artist", "album", "label", "duration_ms", "has_lyrics", "has_artwork",
+              "isrc", "track_id", "title", "artist", "album", "label", "duration_ms", "has_lyrics", "has_artwork",
               "instrumental", "explicit", "sync_type", "source", "bpm", "key", "time_signature",
               "language", "bitrate_kbps", "preview_url", "file_format", "album_artist", "composers",
               "lyricists", "producers", "publisher", "copyright", "release_date", "release_country",
@@ -504,6 +582,7 @@ jobs:
               dur = ctext(media, "duration_ms") if media is not None else ""
               entry = {
                   "isrc": isrc,
+                  "track_id": (root.get("track_id") or "").strip(),
                   "title": ctext(credits, "title") if credits is not None else "",
                   "artist": ctext(credits, "artist") if credits is not None else "",
                   "album": album or label,
@@ -586,6 +665,14 @@ jobs:
               if not ISRC_RE.fullmatch(isrc):
                   err("isrc should be an ISRC like QZHNC1933865 or a track ID like KURO-ABCD2345")
                   return None, problems
+
+              tid = val("track_id")
+              if not tid:
+                  err("track_id is missing")
+              elif not TRACK_ID_RE.fullmatch(tid):
+                  err("track_id should look like KURO-ABCD2345")
+              elif isrc.startswith("KURO-") and tid != isrc:
+                  err("track_id should be " + isrc + " for an unreleased track")
 
               for k in entry:
                   if k not in KNOWN_KEYS:
@@ -762,7 +849,7 @@ jobs:
                   el.text = text
                   return el
 
-              root = ET.Element("track", {"isrc": isrc})
+              root = ET.Element("track", {"isrc": isrc, "track_id": tid})
               fl = ET.SubElement(root, "flags")
               sub(fl, "has_lyrics", "true" if has_lyrics else "false")
               sub(fl, "has_artwork", "true" if has_artwork else "false")
@@ -864,6 +951,58 @@ jobs:
               except (ValueError, AttributeError):
                   errors.append("index.json is not valid JSON. Fix the file and push again.")
 
+          ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+          used_ids = set(lyric_isrcs) | set(art_isrcs)
+          for isrc, xml_text in cur_info.items():
+              used_ids.add(isrc)
+              try:
+                  r = ET.fromstring(xml_text)
+              except ET.ParseError:
+                  continue
+              tid_seen = (r.get("track_id") or "").strip()
+              if tid_seen:
+                  used_ids.add(tid_seen)
+              rid = (r.get("isrc") or "").strip().upper()
+              if rid:
+                  used_ids.add(rid)
+          for isrc, e in list(old_index.items()) + list(new_index.items()):
+              used_ids.add(isrc)
+              if isinstance(e, dict):
+                  t = str(e.get("track_id") or "").strip().upper()
+                  if t:
+                      used_ids.add(t)
+
+          def fresh_track_id():
+              for _ in range(50):
+                  cand = "KURO-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
+                  if cand not in used_ids:
+                      used_ids.add(cand)
+                      return cand
+              return ""
+
+          def cur_track_id(xml_text):
+              if not xml_text:
+                  return ""
+              try:
+                  r = ET.fromstring(xml_text)
+              except ET.ParseError:
+                  return ""
+              return (r.get("track_id") or "").strip()
+
+          def ensure_track_id(entry, isrc, xml_text):
+              tid = str(entry.get("track_id") or "").strip()
+              if tid:
+                  return entry
+              copied = dict(entry)
+              if isrc.startswith("KURO-"):
+                  tid = isrc
+              else:
+                  tid = cur_track_id(xml_text) or fresh_track_id()
+              if tid:
+                  copied["track_id"] = tid
+                  used_ids.add(tid)
+              return copied
+
           writes = {}
           deletes = set()
           final_index = {}
@@ -901,6 +1040,7 @@ jobs:
                   if cur is None or idx_new is None:
                       errors.append(isrc + ": index.json and info/" + isrc + ".xml.gz were both changed, but only one of them exists now. Edit only one file and push again.")
                       continue
+                  idx_new = ensure_track_id(idx_new, isrc, cur)
                   gen, probs = build_xml(isrc, idx_new, lyric_isrcs, art_isrcs)
                   if probs:
                       errors.extend(probs)
@@ -923,6 +1063,7 @@ jobs:
                       deletes.add(isrc)
                       notes.append("Removed info/" + isrc + ".xml.gz (entry was removed from index.json).")
                       continue
+                  idx_new = ensure_track_id(idx_new, isrc, cur)
                   gen, probs = build_xml(isrc, idx_new, lyric_isrcs, art_isrcs)
                   if probs:
                       errors.extend(probs)
@@ -946,6 +1087,18 @@ jobs:
               except ET.ParseError:
                   errors.append("info/" + isrc + ".xml.gz: invalid XML")
                   continue
+
+          tid_owner = {}
+          for isrc, entry in final_index.items():
+              tid = str(entry.get("track_id") or "").strip()
+              if not tid:
+                  continue
+              if tid in tid_owner and tid_owner[tid] != isrc:
+                  errors.append("track_id " + tid + " is used by both " + tid_owner[tid] + " and " + isrc + ". Each track needs a different track ID.")
+              else:
+                  tid_owner[tid] = isrc
+              if tid != isrc and tid in final_index:
+                  errors.append("track_id " + tid + " of " + isrc + " is already the ID of another track. Each track needs a different track ID.")
 
           # Keep info file flags true to the lyrics/ and artwork/ folders when files are added or removed.
           for isrc, entry in final_index.items():
