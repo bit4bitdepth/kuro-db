@@ -7,6 +7,7 @@ on:
       - "lyrics/**"
       - "artwork/**"
       - "info/**"
+      - "index.json"
       - ".github/workflows/validate.yml"
   push:
     branches: ["main"]
@@ -14,6 +15,7 @@ on:
       - "lyrics/**"
       - "artwork/**"
       - "info/**"
+      - "index.json"
       - ".github/workflows/validate.yml"
 
 jobs:
@@ -28,6 +30,10 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}.git"
           git fetch --depth=1 origin "${{ github.ref }}"
           git checkout -q FETCH_HEAD
+          BEFORE="${{ github.event.before }}"
+          if [ -n "$BEFORE" ] && ! [[ "$BEFORE" =~ ^0+$ ]]; then
+            git fetch -q --depth=1 origin "$BEFORE" || true
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -319,34 +325,46 @@ jobs:
           print("All lyrics, artwork and info files passed validation.")
           EOF
 
-      - name: Build index.json
+      - name: Sync index.json and info files
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           python3 - <<'EOF'
-          import gzip, json, pathlib, xml.etree.ElementTree as ET
+          import gzip, json, os, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
 
-          def local(tag):
-              return tag.rsplit("}", 1)[-1]
+          SYNC_TYPES = {"syllable", "word", "line", "plain", "unsynced"}
+          RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
+          URL_RE = re.compile(r"https?://\S+")
+          ISRC_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{3}\d{7}")
+          KNOWN_KEYS = {
+              "isrc", "title", "artist", "album", "label", "duration_ms", "has_lyrics", "has_artwork",
+              "instrumental", "explicit", "sync_type", "source", "bpm", "key", "time_signature",
+              "language", "bitrate_kbps", "preview_url", "file_format", "album_artist", "composers",
+              "lyricists", "producers", "publisher", "copyright", "release_date", "release_country",
+              "release_type", "upc", "iswc", "catalog_number", "tags", "links", "extra",
+          }
 
-          def child(elem, name):
-              for c in elem:
-                  if local(c.tag) == name:
-                      return c
-              return None
+          warnings = []
+          errors = []
 
-          def text(elem, name):
-              el = child(elem, name)
-              return (el.text or "").strip() if el is not None else ""
 
-          def number(value, kind):
-              try:
-                  return kind(value)
-              except (TypeError, ValueError):
-                  return value
+          def git(*args, binary=False):
+              r = subprocess.run(["git", *args], capture_output=True)
+              if r.returncode != 0:
+                  return None
+              return r.stdout if binary else r.stdout.decode("utf-8", "replace")
+
+
+          before = os.environ.get("BEFORE", "").strip()
+          if not before or re.fullmatch(r"0+", before):
+              before = None
+          elif git("cat-file", "-e", before + "^{commit}") is None:
+              before = None
 
           info_dir = pathlib.Path("info")
-          lyrics_dir = pathlib.Path("lyrics")
-          artwork_dir = pathlib.Path("artwork")
+          info_dir.mkdir(exist_ok=True)
+
 
           def isrc_set(folder, suffix):
               out = set()
@@ -356,118 +374,528 @@ jobs:
                           out.add(f.name[: -len(suffix)].upper())
               return out
 
-          lyric_isrcs = isrc_set(lyrics_dir, ".ttml.gz")
-          art_isrcs = isrc_set(artwork_dir, ".jpeg")
 
-          tracks = []
-          if info_dir.exists():
-              for path in sorted(info_dir.iterdir()):
-                  if not (path.is_file() and path.name.endswith(".xml.gz") and not path.name.startswith(".")):
-                      continue
-                  isrc = path.name[: -len(".xml.gz")].upper()
+          lyric_isrcs = isrc_set(pathlib.Path("lyrics"), ".ttml.gz")
+          art_isrcs = isrc_set(pathlib.Path("artwork"), ".jpeg")
+
+
+          def local(tag):
+              return tag.rsplit("}", 1)[-1]
+
+
+          def child(elem, name):
+              for c in elem:
+                  if local(c.tag) == name:
+                      return c
+              return None
+
+
+          def ctext(elem, name):
+              el = child(elem, name)
+              return (el.text or "").strip() if el is not None else ""
+
+
+          def number(value, kind):
+              try:
+                  return kind(value)
+              except (TypeError, ValueError):
+                  return value
+
+
+          def entry_from_xml(isrc, xml_text, lyric_isrcs, art_isrcs):
+              root = ET.fromstring(xml_text)
+              flags = child(root, "flags")
+              media = child(root, "media")
+              credits = child(root, "credits")
+              release = child(root, "release")
+              tags_el = child(root, "tags")
+              links_el = child(root, "links")
+              extra_el = child(root, "extra")
+              album = ctext(credits, "album") if credits is not None else ""
+              label = ctext(credits, "label") if credits is not None else ""
+              dur = ctext(media, "duration_ms") if media is not None else ""
+              entry = {
+                  "isrc": isrc,
+                  "title": ctext(credits, "title") if credits is not None else "",
+                  "artist": ctext(credits, "artist") if credits is not None else "",
+                  "album": album or label,
+                  "label": label,
+                  "duration_ms": number(dur, int) if dur else 0,
+                  "has_lyrics": isrc in lyric_isrcs,
+                  "has_artwork": isrc in art_isrcs,
+              }
+              if flags is not None:
+                  for name in ("instrumental", "explicit"):
+                      v = ctext(flags, name)
+                      if v in ("true", "false"):
+                          entry[name] = v == "true"
+                  st = ctext(flags, "sync_type")
+                  if st:
+                      entry["sync_type"] = st
+              if media is not None:
+                  src = ctext(media, "source")
+                  if src:
+                      entry["source"] = src
+                  bpm = ctext(media, "bpm")
+                  if bpm:
+                      entry["bpm"] = number(bpm, float)
+                  for name in ("key", "time_signature", "language", "preview_url", "file_format"):
+                      v = ctext(media, name)
+                      if v:
+                          entry[name] = v
+                  rate = ctext(media, "bitrate_kbps")
+                  if rate:
+                      entry["bitrate_kbps"] = number(rate, int)
+              if credits is not None:
+                  for name in ("album_artist", "composers", "lyricists", "producers", "publisher", "copyright"):
+                      v = ctext(credits, name)
+                      if v:
+                          entry[name] = v
+              if release is not None:
+                  rdate = ctext(release, "date")
+                  if rdate:
+                      entry["release_date"] = rdate
+                  for name, key in (("country", "release_country"), ("type", "release_type"), ("upc", "upc"), ("iswc", "iswc"), ("catalog_number", "catalog_number")):
+                      v = ctext(release, name)
+                      if v:
+                          entry[key] = v
+              if tags_el is not None:
+                  tags = [(el.text or "").strip() for el in tags_el if local(el.tag) == "tag" and (el.text or "").strip()]
+                  if tags:
+                      entry["tags"] = tags
+              if links_el is not None:
+                  links = {}
+                  for el in links_el:
+                      name = (el.get("name") or "").strip()
+                      url = (el.text or "").strip()
+                      if local(el.tag) == "link" and name and url:
+                          links[name] = url
+                  if links:
+                      entry["links"] = links
+              if extra_el is not None:
+                  extra = {}
+                  for el in extra_el:
+                      name = (el.get("name") or "").strip()
+                      val = (el.text or "").strip()
+                      if local(el.tag) == "field" and name and val:
+                          extra[name] = val
+                  if extra:
+                      entry["extra"] = extra
+              return entry
+
+
+          def build_xml(isrc, entry, lyric_isrcs, art_isrcs):
+              """Turn an index.json track entry into <track> XML text. Collects problems in errors."""
+              problems = []
+
+              def err(msg):
+                  problems.append("index.json entry " + isrc + ": " + msg)
+
+              def val(key):
+                  v = entry.get(key)
+                  return "" if v is None else str(v).strip()
+
+              if not ISRC_RE.fullmatch(isrc):
+                  err("isrc should be an ISRC like QZHNC1933865 (12 characters)")
+                  return None, problems
+
+              for k in entry:
+                  if k not in KNOWN_KEYS:
+                      warnings.append("index.json entry " + isrc + ": ignored unknown field '" + str(k) + "'")
+
+              title, artist, label = val("title"), val("artist"), val("label")
+              if not title:
+                  err("title is missing or empty")
+              if not artist:
+                  err("artist is missing or empty")
+              if not label:
+                  err("label is missing or empty")
+
+              dur_raw = entry.get("duration_ms")
+              dur = None
+              if not isinstance(dur_raw, bool) and dur_raw is not None:
                   try:
-                      with gzip.open(path, "rb") as fh:
-                          root = ET.fromstring(fh.read())
-                  except (OSError, EOFError, ET.ParseError):
+                      dur = int(str(dur_raw).strip())
+                  except ValueError:
+                      dur = None
+              if dur is None or dur <= 0:
+                  err("duration_ms is missing or not a positive whole number")
+                  dur = None
+
+              def boolval(key, default):
+                  v = entry.get(key)
+                  if v is None:
+                      return default
+                  if isinstance(v, bool):
+                      return v
+                  if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+                      return v.strip().lower() == "true"
+                  err(key + " should be true or false")
+                  return default
+
+              has_lyrics = isrc in lyric_isrcs
+              has_artwork = isrc in art_isrcs
+              instrumental = boolval("instrumental", False)
+              explicit = boolval("explicit", False)
+              sync_type = val("sync_type") or ("word" if has_lyrics else "unsynced")
+              if sync_type not in SYNC_TYPES:
+                  err("sync_type must be one of: " + ", ".join(sorted(SYNC_TYPES)))
+              source = val("source") or "manual"
+
+              optional_media = []
+              bpm_raw = val("bpm")
+              if bpm_raw:
+                  if not re.fullmatch(r"\d+(?:\.\d+)?", bpm_raw) or float(bpm_raw) <= 0:
+                      err("bpm should be a positive number")
+                  else:
+                      optional_media.append(("bpm", bpm_raw))
+              key = val("key")
+              if key:
+                  optional_media.append(("key", key))
+              ts = val("time_signature")
+              if ts:
+                  if not re.fullmatch(r"\d{1,2}/\d{1,2}", ts):
+                      err("time_signature should look like 4/4")
+                  else:
+                      optional_media.append(("time_signature", ts))
+              lang = val("language")
+              if lang:
+                  if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", lang):
+                      err("language should be a language code like en or pt-BR")
+                  else:
+                      optional_media.append(("language", lang))
+              rate = val("bitrate_kbps")
+              if rate:
+                  if not re.fullmatch(r"\d+", rate) or int(rate) <= 0:
+                      err("bitrate_kbps should be a positive whole number")
+                  else:
+                      optional_media.append(("bitrate_kbps", rate))
+              prev = val("preview_url")
+              if prev:
+                  if not URL_RE.fullmatch(prev):
+                      err("preview_url should start with http:// or https://")
+                  else:
+                      optional_media.append(("preview_url", prev))
+              fmt = val("file_format")
+              if fmt:
+                  optional_media.append(("file_format", fmt))
+
+              optional_credits = []
+              for key in ("album", "album_artist", "composers", "lyricists", "producers", "publisher", "copyright"):
+                  v = val(key)
+                  if v:
+                      optional_credits.append((key, v))
+
+              optional_release = []
+              rdate = val("release_date")
+              if rdate:
+                  if not re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", rdate):
+                      err("release_date should look like 2020, 2020-03 or 2020-03-06")
+                  else:
+                      optional_release.append(("date", rdate))
+              country = val("release_country")
+              if country:
+                  if not re.fullmatch(r"[A-Za-z]{2}", country):
+                      err("release_country should be a two-letter country code like US")
+                  else:
+                      optional_release.append(("country", country))
+              rtype = val("release_type")
+              if rtype:
+                  if rtype not in RELEASE_TYPES:
+                      err("release_type must be one of: " + ", ".join(sorted(RELEASE_TYPES)))
+                  else:
+                      optional_release.append(("type", rtype))
+              upc = val("upc")
+              if upc:
+                  if not re.fullmatch(r"\d{12,14}", upc):
+                      err("upc should be 12 to 14 digits")
+                  else:
+                      optional_release.append(("upc", upc))
+              iswc = val("iswc")
+              if iswc:
+                  if not re.fullmatch(r"T-?\d{9}-?\d", iswc):
+                      err("iswc should look like T-123456789-0")
+                  else:
+                      optional_release.append(("iswc", iswc))
+              cat = val("catalog_number")
+              if cat:
+                  optional_release.append(("catalog_number", cat))
+
+              tags = []
+              raw_tags = entry.get("tags")
+              if raw_tags is not None:
+                  if isinstance(raw_tags, str):
+                      raw_tags = raw_tags.split(",")
+                  if not isinstance(raw_tags, list):
+                      err("tags should be a list of words")
+                  else:
+                      for t in raw_tags:
+                          tv = str(t).strip()
+                          if tv:
+                              tags.append(tv)
+
+              links = []
+              raw_links = entry.get("links")
+              if raw_links is not None:
+                  if not isinstance(raw_links, dict):
+                      err("links should be an object like {\"Genius\": \"https://...\"}")
+                  else:
+                      for name, url in raw_links.items():
+                          n = str(name).strip()
+                          u = str(url).strip()
+                          if not n:
+                              err("links has a link with no name")
+                          elif not URL_RE.fullmatch(u):
+                              err("links." + n + " should be a URL that starts with http:// or https://")
+                          else:
+                              links.append((n, u))
+
+              extra = []
+              raw_extra = entry.get("extra")
+              if raw_extra is not None:
+                  if not isinstance(raw_extra, dict):
+                      err("extra should be an object like {\"Mood\": \"dark\"}")
+                  else:
+                      for name, value in raw_extra.items():
+                          n = str(name).strip()
+                          v = "" if value is None else str(value).strip()
+                          if not n:
+                              err("extra has a field with no name")
+                          elif not v:
+                              err("extra." + n + " is empty")
+                          else:
+                              extra.append((n, v))
+
+              if problems:
+                  return None, problems
+
+              def sub(parent, tag, text):
+                  el = ET.SubElement(parent, tag)
+                  el.text = text
+                  return el
+
+              root = ET.Element("track", {"isrc": isrc})
+              fl = ET.SubElement(root, "flags")
+              sub(fl, "has_lyrics", "true" if has_lyrics else "false")
+              sub(fl, "has_artwork", "true" if has_artwork else "false")
+              sub(fl, "instrumental", "true" if instrumental else "false")
+              sub(fl, "explicit", "true" if explicit else "false")
+              sub(fl, "sync_type", sync_type)
+
+              md = ET.SubElement(root, "media")
+              sub(md, "duration_ms", str(dur))
+              sub(md, "source", source)
+              for tag, value in optional_media:
+                  sub(md, tag, value)
+
+              cr = ET.SubElement(root, "credits")
+              sub(cr, "title", title)
+              sub(cr, "artist", artist)
+              sub(cr, "label", label)
+              for tag, value in optional_credits:
+                  sub(cr, tag, value)
+
+              if optional_release:
+                  rl = ET.SubElement(root, "release")
+                  for tag, value in optional_release:
+                      sub(rl, tag, value)
+
+              if tags:
+                  tg = ET.SubElement(root, "tags")
+                  for t in tags:
+                      sub(tg, "tag", t)
+
+              if links:
+                  lk = ET.SubElement(root, "links")
+                  for name, url in links:
+                      el = ET.SubElement(lk, "link", {"name": name})
+                      el.text = url
+
+              if extra:
+                  ex = ET.SubElement(root, "extra")
+                  for name, value in extra:
+                      el = ET.SubElement(ex, "field", {"name": name})
+                      el.text = value
+
+              ET.indent(root, space="  ")
+              return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n", problems
+
+
+          cur_info = {}
+          for p in sorted(info_dir.iterdir()):
+              if p.is_file() and p.name.endswith(".xml.gz") and not p.name.startswith("."):
+                  isrc = p.name[: -len(".xml.gz")].upper()
+                  if not ISRC_RE.fullmatch(isrc):
                       continue
-                  if local(root.tag) != "track":
+                  try:
+                      with gzip.open(p, "rb") as fh:
+                          cur_info[isrc] = fh.read().decode("utf-8")
+                  except (OSError, EOFError, UnicodeDecodeError):
+                      errors.append("info/" + p.name + ": cannot read gzip file")
+
+          old_info = {}
+          old_index = {}
+          if before:
+              names = git("ls-tree", "-r", "--name-only", before, "--", "info")
+              if names:
+                  for line in names.splitlines():
+                      name = line.strip()
+                      if not name.startswith("info/") or not name.endswith(".xml.gz"):
+                          continue
+                      isrc = pathlib.Path(name).name[: -len(".xml.gz")].upper()
+                      if not ISRC_RE.fullmatch(isrc):
+                          continue
+                      raw = git("show", before + ":" + name, binary=True)
+                      if raw is None:
+                          continue
+                      try:
+                          old_info[isrc] = gzip.decompress(raw).decode("utf-8")
+                      except (OSError, EOFError, UnicodeDecodeError):
+                          old_info[isrc] = None
+              txt = git("show", before + ":index.json")
+              if txt:
+                  try:
+                      data = json.loads(txt)
+                      for e in data.get("tracks", []):
+                          if isinstance(e, dict) and e.get("isrc"):
+                              old_index[str(e["isrc"]).upper()] = e
+                  except (ValueError, AttributeError):
+                      old_index = {}
+
+          new_index = {}
+          idx_path = pathlib.Path("index.json")
+          if idx_path.is_file():
+              try:
+                  data = json.loads(idx_path.read_text(encoding="utf-8"))
+                  for e in data.get("tracks", []):
+                      if isinstance(e, dict) and e.get("isrc"):
+                          isrc = str(e["isrc"]).upper()
+                          if isrc in new_index:
+                              errors.append("index.json: duplicate isrc " + isrc)
+                          new_index[isrc] = e
+              except (ValueError, AttributeError):
+                  errors.append("index.json is not valid JSON. Fix the file and push again.")
+
+          writes = {}
+          deletes = set()
+          final_index = {}
+          notes = []
+
+          all_isrcs = sorted(set(cur_info) | set(old_info) | set(new_index) | set(old_index))
+          for isrc in all_isrcs:
+              cur = cur_info.get(isrc)
+              old = old_info.get(isrc)
+              idx_new = new_index.get(isrc)
+              idx_old = old_index.get(isrc)
+
+              if before is None:
+                  if cur is None:
                       continue
+                  try:
+                      final_index[isrc] = entry_from_xml(isrc, cur, lyric_isrcs, art_isrcs)
+                  except ET.ParseError:
+                      errors.append("info/" + isrc + ".xml.gz: invalid XML")
+                  continue
 
-                  flags = child(root, "flags")
-                  media = child(root, "media")
-                  credits = child(root, "credits")
-                  release = child(root, "release")
-                  tags_el = child(root, "tags")
-                  links_el = child(root, "links")
-                  extra_el = child(root, "extra")
+              info_changed = cur != old
+              index_changed = idx_new != idx_old
+              if not info_changed and not index_changed:
+                  if cur is not None:
+                      try:
+                          final_index[isrc] = entry_from_xml(isrc, cur, lyric_isrcs, art_isrcs)
+                      except ET.ParseError:
+                          errors.append("info/" + isrc + ".xml.gz: invalid XML")
+                  continue
 
-                  entry = {
-                      "isrc": isrc,
-                      "title": text(credits, "title") if credits is not None else "",
-                      "artist": text(credits, "artist") if credits is not None else "",
-                      "album": (text(credits, "album") if credits is not None else "") or (text(credits, "label") if credits is not None else ""),
-                      "label": text(credits, "label") if credits is not None else "",
-                      "duration_ms": number(text(media, "duration_ms"), int) if media is not None and text(media, "duration_ms") else 0,
-                      "has_lyrics": isrc in lyric_isrcs,
-                      "has_artwork": isrc in art_isrcs,
-                  }
-                  if flags is not None:
-                      for name in ("instrumental", "explicit"):
-                          v = text(flags, name)
-                          if v in ("true", "false"):
-                              entry[name] = v == "true"
-                      st = text(flags, "sync_type")
-                      if st:
-                          entry["sync_type"] = st
-                  if media is not None:
-                      src = text(media, "source")
-                      if src:
-                          entry["source"] = src
-                      bpm = text(media, "bpm")
-                      if bpm:
-                          entry["bpm"] = number(bpm, float)
-                      for name, key in (("key", "key"), ("time_signature", "time_signature"), ("language", "language"), ("preview_url", "preview_url"), ("file_format", "file_format")):
-                          v = text(media, name)
-                          if v:
-                              entry[key] = v
-                      rate = text(media, "bitrate_kbps")
-                      if rate:
-                          entry["bitrate_kbps"] = number(rate, int)
-                  if credits is not None:
-                      for name in ("album_artist", "composers", "lyricists", "producers", "publisher", "copyright"):
-                          v = text(credits, name)
-                          if v:
-                              entry[name] = v
-                  if release is not None:
-                      rdate = text(release, "date")
-                      if rdate:
-                          entry["release_date"] = rdate
-                      for name, key in (("country", "release_country"), ("type", "release_type"), ("upc", "upc"), ("iswc", "iswc"), ("catalog_number", "catalog_number")):
-                          v = text(release, name)
-                          if v:
-                              entry[key] = v
-                  if tags_el is not None:
-                      tags = [(el.text or "").strip() for el in tags_el if local(el.tag) == "tag" and (el.text or "").strip()]
-                      if tags:
-                          entry["tags"] = tags
-                  if links_el is not None:
-                      links = {}
-                      for el in links_el:
-                          name = (el.get("name") or "").strip()
-                          url = (el.text or "").strip()
-                          if local(el.tag) == "link" and name and url:
-                              links[name] = url
-                      if links:
-                          entry["links"] = links
-                  if extra_el is not None:
-                      extra = {}
-                      for el in extra_el:
-                          name = (el.get("name") or "").strip()
-                          val = (el.text or "").strip()
-                          if local(el.tag) == "field" and name and val:
-                              extra[name] = val
-                      if extra:
-                          entry["extra"] = extra
+              if info_changed and index_changed:
+                  if cur is None and idx_new is None:
+                      continue
+                  if cur is None or idx_new is None:
+                      errors.append(isrc + ": index.json and info/" + isrc + ".xml.gz were both changed, but only one of them exists now. Edit only one file and push again.")
+                      continue
+                  gen, probs = build_xml(isrc, idx_new, lyric_isrcs, art_isrcs)
+                  if probs:
+                      errors.extend(probs)
+                      errors.append(isrc + ": index.json and info/" + isrc + ".xml.gz were both changed. Edit only one file and push again.")
+                      continue
+                  try:
+                      a = entry_from_xml(isrc, cur, lyric_isrcs, art_isrcs)
+                      b = entry_from_xml(isrc, gen, lyric_isrcs, art_isrcs)
+                  except ET.ParseError:
+                      errors.append("info/" + isrc + ".xml.gz: invalid XML")
+                      continue
+                  if a != b:
+                      errors.append(isrc + ": index.json and info/" + isrc + ".xml.gz were both changed and do not match. Edit only one file and push again.")
+                      continue
+                  final_index[isrc] = a
+                  continue
 
-                  tracks.append(entry)
+              if index_changed:
+                  if idx_new is None:
+                      deletes.add(isrc)
+                      notes.append("Removed info/" + isrc + ".xml.gz (entry was removed from index.json).")
+                      continue
+                  gen, probs = build_xml(isrc, idx_new, lyric_isrcs, art_isrcs)
+                  if probs:
+                      errors.extend(probs)
+                      continue
+                  if gen != cur:
+                      writes[isrc] = gen
+                      notes.append("Updated info/" + isrc + ".xml.gz from index.json.")
+                  try:
+                      final_index[isrc] = entry_from_xml(isrc, gen, lyric_isrcs, art_isrcs)
+                  except ET.ParseError:
+                      errors.append("info/" + isrc + ".xml.gz: generated XML is invalid")
+                  continue
 
-          tracks.sort(key=lambda t: t["isrc"])
+              # info_changed only
+              if cur is None:
+                  notes.append("Removed " + isrc + " from index.json (info file was deleted).")
+                  continue
+              try:
+                  final_index[isrc] = entry_from_xml(isrc, cur, lyric_isrcs, art_isrcs)
+                  notes.append("Updated index.json entry " + isrc + " from info/" + isrc + ".xml.gz.")
+              except ET.ParseError:
+                  errors.append("info/" + isrc + ".xml.gz: invalid XML")
+                  continue
+
+          if warnings:
+              print("\n".join("Note: " + w for w in warnings))
+          if errors:
+              print("\n".join(errors))
+              raise SystemExit(1)
+
+          for isrc, text in writes.items():
+              (info_dir / (isrc + ".xml.gz")).write_bytes(gzip.compress(text.encode("utf-8"), mtime=0))
+          for isrc in deletes:
+              p = info_dir / (isrc + ".xml.gz")
+              if p.exists():
+                  p.unlink()
+
+          tracks = [final_index[k] for k in sorted(final_index)]
           index = {"count": len(tracks), "tracks": tracks}
-          pathlib.Path("index.json").write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          print(f"Wrote index.json with {len(tracks)} tracks.")
+          new_text = json.dumps(index, indent=2, ensure_ascii=False) + "\n"
+          if not idx_path.is_file() or idx_path.read_text(encoding="utf-8") != new_text:
+              idx_path.write_text(new_text, encoding="utf-8")
+              notes.append("Updated index.json.")
+
+          if notes:
+              print("\n".join(notes))
+          else:
+              print("index.json and info files are already in sync.")
           EOF
 
-      - name: Commit index.json
+      - name: Commit index.json and info files
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add index.json
+          git add -A index.json info
           if git diff --cached --quiet; then
-            echo "index.json is already up to date."
+            echo "index.json and info files are already up to date."
             exit 0
           fi
-          git commit -m "chore: update index.json"
+          git commit -m "chore: sync index.json and info files"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
