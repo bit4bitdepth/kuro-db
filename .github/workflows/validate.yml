@@ -1,5 +1,9 @@
 name: Validate Lyrics
 
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   workflow_dispatch:
   pull_request:
@@ -43,6 +47,14 @@ jobs:
 
           ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
           TRACK_ID_RE = re.compile(r"^KURO-[A-Z0-9]{8}$")
+          MAX_BYTES = 5 * 1024 * 1024
+
+          def read_gz(path):
+              with gzip.open(path, "rb") as fh:
+                  data = fh.read(MAX_BYTES + 1)
+              if len(data) > MAX_BYTES:
+                  raise ValueError("uncompressed size is larger than %d bytes" % MAX_BYTES)
+              return data
 
           def local(tag):
               return tag.rsplit("}", 1)[-1]
@@ -93,9 +105,8 @@ jobs:
 
           if pending.exists():
               try:
-                  with gzip.open(pending, "rb") as fh:
-                      root = ET.fromstring(fh.read())
-              except (OSError, EOFError, ET.ParseError) as exc:
+                  root = ET.fromstring(read_gz(pending))
+              except (OSError, EOFError, ET.ParseError, ValueError) as exc:
                   print("info/addTrackId.xml.gz: cannot read gzip XML: " + str(exc))
                   raise SystemExit(1)
               if local(root.tag) != "track":
@@ -151,9 +162,8 @@ jobs:
                   continue
               isrc = p.name[: -len(".xml.gz")].upper()
               try:
-                  with gzip.open(p, "rb") as fh:
-                      root = ET.fromstring(fh.read())
-              except (OSError, EOFError, ET.ParseError) as exc:
+                  root = ET.fromstring(read_gz(p))
+              except (OSError, EOFError, ET.ParseError, ValueError) as exc:
                   print(str(p) + ": cannot read gzip XML: " + str(exc))
                   raise SystemExit(1)
               if local(root.tag) != "track":
@@ -201,12 +211,25 @@ jobs:
         with:
           python-version: "3.x"
 
+      - name: Install Pillow
+        run: python3 -m pip install --quiet --disable-pip-version-check pillow
+
       - name: Validate lyrics, artwork and info files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - <<'EOF'
-          import gzip, pathlib, re, xml.etree.ElementTree as ET, zlib
+          import gzip, os, pathlib, re, xml.etree.ElementTree as ET, zlib
+          from PIL import Image
 
+          Image.MAX_IMAGE_PIXELS = 40000000
           MAX_BYTES = 5 * 1024 * 1024
+          # Pull requests may not add artwork over 5 MB. Pushes to main may be larger
+          # because the Downscale large artwork step shrinks them right after.
+          max_art_mb = 15 if os.environ.get("EVENT_NAME") == "push" else 5
+          MAX_ARTWORK_BYTES = max_art_mb * 1024 * 1024
+          MAX_ARTWORK_SIDE = 8000
+          MAX_ELEMENTS = 20000
           SYNC_TYPES = {"syllable", "word", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           BOOL_FLAGS = ("has_lyrics", "has_artwork", "instrumental", "explicit")
@@ -266,6 +289,10 @@ jobs:
                       root = ET.fromstring(data)
                   except ET.ParseError as exc:
                       errors.append(f"{path}: XML parse error: {exc}")
+                      continue
+
+                  if sum(1 for _ in root.iter()) > MAX_ELEMENTS:
+                      errors.append(f"{path}: XML has too many elements (limit {MAX_ELEMENTS})")
                       continue
 
                   body = child(root, "body")
@@ -345,6 +372,16 @@ jobs:
                       errors.append(f"{path}: no track lyrics/{isrc}.ttml.gz exists for this artwork")
 
                   try:
+                      size = path.stat().st_size
+                  except OSError as exc:
+                      errors.append(f"{path}: cannot read file: {exc}")
+                      continue
+
+                  if size > MAX_ARTWORK_BYTES:
+                      errors.append(f"{path}: file is {size} bytes; artwork must be {MAX_ARTWORK_BYTES} bytes or less")
+                      continue
+
+                  try:
                       with path.open("rb") as fh:
                           head = fh.read(3)
                   except OSError as exc:
@@ -353,6 +390,21 @@ jobs:
 
                   if head != b"\xff\xd8\xff":
                       errors.append(f"{path}: not a JPEG file")
+                      continue
+
+                  try:
+                      with Image.open(path) as img:
+                          if img.format != "JPEG":
+                              errors.append(f"{path}: not a JPEG file")
+                              continue
+                          img.verify()
+                      with Image.open(path) as img:
+                          width, height = img.size
+                          if width > MAX_ARTWORK_SIDE or height > MAX_ARTWORK_SIDE:
+                              errors.append(f"{path}: artwork is {width}x{height}; max size is {MAX_ARTWORK_SIDE}x{MAX_ARTWORK_SIDE}")
+                              continue
+                  except Exception as exc:
+                      errors.append(f"{path}: artwork is not a valid JPEG image: {exc}")
 
           if info_dir.exists():
               seen_info = {}
@@ -394,6 +446,10 @@ jobs:
                       root = ET.fromstring(data)
                   except ET.ParseError as exc:
                       errors.append(f"{path}: XML parse error: {exc}")
+                      continue
+
+                  if sum(1 for _ in root.iter()) > MAX_ELEMENTS:
+                      errors.append(f"{path}: XML has too many elements (limit {MAX_ELEMENTS})")
                       continue
 
                   if local(root.tag) != "track":
@@ -556,14 +612,57 @@ jobs:
           print("All lyrics, artwork and info files passed validation.")
           EOF
 
+      - name: Downscale large artwork
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          from PIL import Image, ImageOps
+
+          MAX_SIDE = 1500
+          MAX_FILE = int(1.5 * 1024 * 1024)
+          QUALITY = 85
+          art_dir = pathlib.Path("artwork")
+          if art_dir.exists():
+              for stale in art_dir.glob("*.tmp"):
+                  stale.unlink()
+              for path in sorted(art_dir.iterdir()):
+                  if not path.is_file() or not path.name.endswith(".jpeg") or path.name.startswith("."):
+                      continue
+                  size = path.stat().st_size
+                  with Image.open(path) as img:
+                      width, height = img.size
+                      format_name = img.format
+                  if format_name != "JPEG":
+                      continue
+                  if width <= MAX_SIDE and height <= MAX_SIDE and size <= MAX_FILE:
+                      continue
+                  tmp = path.with_name(path.name + ".tmp")
+                  try:
+                      with Image.open(path) as img:
+                          img = ImageOps.exif_transpose(img)
+                          img = img.convert("RGB")
+                          img.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+                          img.save(tmp, "JPEG", quality=QUALITY, optimize=True, progressive=False)
+                          new_width, new_height = img.size
+                          new_size = tmp.stat().st_size
+                      tmp.replace(path)
+                  except Exception as exc:
+                      if tmp.exists():
+                          tmp.unlink()
+                      raise SystemExit(f"Could not resize artwork/{path.name}: {exc}")
+                  print(f"Shrank {path.name}: {width}x{height}, {size} bytes -> {new_width}x{new_height}, {new_size} bytes")
+          EOF
+
       - name: Sync index.json and info files
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          python3 - <<'EOF'
-          import gzip, json, os, pathlib, re, secrets, subprocess, sys, xml.etree.ElementTree as ET
+          cat > /tmp/sync_catalog.py <<'PYEOF'
+          import gzip, json, os, pathlib, re, secrets, subprocess, sys, xml.etree.ElementTree as ET, zlib
 
+          MAX_BYTES = 5 * 1024 * 1024
           SYNC_TYPES = {"syllable", "word", "plain", "unsynced"}
           RELEASE_TYPES = {"single", "ep", "album", "compilation", "live", "soundtrack", "other"}
           URL_RE = re.compile(r"https?://\S+")
@@ -970,8 +1069,11 @@ jobs:
                       continue
                   try:
                       with gzip.open(p, "rb") as fh:
-                          cur_info[isrc] = fh.read().decode("utf-8")
-                  except (OSError, EOFError, UnicodeDecodeError):
+                          raw_xml = fh.read(MAX_BYTES + 1)
+                      if len(raw_xml) > MAX_BYTES:
+                          raise ValueError("uncompressed size is too large")
+                      cur_info[isrc] = raw_xml.decode("utf-8")
+                  except (OSError, EOFError, UnicodeDecodeError, ValueError):
                       errors.append("info/" + p.name + ": cannot read gzip file")
 
           old_info = {}
@@ -990,8 +1092,12 @@ jobs:
                       if raw is None:
                           continue
                       try:
-                          old_info[isrc] = gzip.decompress(raw).decode("utf-8")
-                      except (OSError, EOFError, UnicodeDecodeError):
+                          dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                          old_xml = dec.decompress(raw, MAX_BYTES + 1)
+                          if len(old_xml) > MAX_BYTES or dec.unconsumed_tail:
+                              raise ValueError("uncompressed size is too large")
+                          old_info[isrc] = old_xml.decode("utf-8")
+                      except (OSError, EOFError, UnicodeDecodeError, ValueError, zlib.error):
                           old_info[isrc] = None
               txt = git("show", before + ":index.json")
               if txt:
@@ -1227,12 +1333,15 @@ jobs:
               print("\n".join(notes))
           else:
               print("index.json and info files are already in sync.")
-          EOF
+          PYEOF
+          python3 /tmp/sync_catalog.py
+
 
       - name: Commit index.json and info files
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -1242,4 +1351,24 @@ jobs:
             exit 0
           fi
           git commit -m "chore: sync catalog files"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
+          for attempt in 1 2 3; do
+            if git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main; then
+              exit 0
+            fi
+            echo "Push failed (attempt $attempt). Rebasing on main and retrying..."
+            git rebase --abort >/dev/null 2>&1 || true
+            if ! git pull --rebase -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" main; then
+              git rebase --abort >/dev/null 2>&1 || true
+              echo "Could not rebase catalog changes on main. Another push changed the same catalog files. Run the workflow again."
+              exit 1
+            fi
+            echo "Rebased on main. Rebuilding the catalog index from the merged files..."
+            REBUILD_BEFORE="$(git rev-parse --verify -q HEAD^ || true)"
+            BEFORE="$REBUILD_BEFORE" python3 /tmp/sync_catalog.py
+            git add -A lyrics artwork info index.json search-index.json
+            if ! git diff --cached --quiet; then
+              git commit --amend --no-edit -q
+            fi
+          done
+          echo "Could not push catalog changes."
+          exit 1
