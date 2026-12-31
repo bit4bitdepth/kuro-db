@@ -81,7 +81,7 @@
       "has_artwork": true,
       "instrumental": false,
       "explicit": true,
-      "sync_type": "word",
+      "sync_type": "syllable",
       "source": "LyricFind",
       "bpm": 135.0,
       "key": "Gm",
